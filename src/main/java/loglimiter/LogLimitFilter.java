@@ -25,6 +25,8 @@ public class LogLimitFilter extends AbstractFilter {
     private volatile double similarityThreshold;
     private volatile int messagesBeforeBlock;
 
+    static final int MAX_COMPARE_LENGTH = 512;
+
     final ConcurrentHashMap<String, List<MessageEntry>> buckets = new ConcurrentHashMap<>();
 
     public LogLimitFilter(long resetMillis, double similarityThreshold, int messagesBeforeBlock) {
@@ -127,27 +129,37 @@ public class LogLimitFilter extends AbstractFilter {
         double bestPossible = 1.0 - (double) Math.abs(lenA - lenB) / maxLen;
         if (bestPossible < similarityThreshold) return false;
 
-        int distance = levenshtein(a, b);
-        double similarity = 1.0 - (double) distance / maxLen;
+        int cmpA = Math.min(lenA, MAX_COMPARE_LENGTH);
+        int cmpB = Math.min(lenB, MAX_COMPARE_LENGTH);
+        int cmpMax = Math.max(cmpA, cmpB);
+
+        int maxDistance = (int) Math.ceil((1.0 - similarityThreshold) * cmpMax);
+        int distance = levenshtein(a, cmpA, b, cmpB, maxDistance);
+        double similarity = 1.0 - (double) distance / cmpMax;
         return similarity >= similarityThreshold;
     }
 
-    private static int levenshtein(String a, String b) {
-        int lenA = a.length();
-        int lenB = b.length();
+    private static int levenshtein(String a, int lenA, String b, int lenB, int maxDistance) {
+        if (Math.abs(lenA - lenB) > maxDistance) return maxDistance + 1;
+
         int[] prev = new int[lenB + 1];
         int[] curr = new int[lenB + 1];
         for (int j = 0; j <= lenB; j++) prev[j] = j;
 
         for (int i = 1; i <= lenA; i++) {
             curr[0] = i;
+            int rowMin = i;
             char ca = a.charAt(i - 1);
             for (int j = 1; j <= lenB; j++) {
                 int cost = (ca == b.charAt(j - 1)) ? 0 : 1;
-                curr[j] = Math.min(
+                int value = Math.min(
                         Math.min(curr[j - 1] + 1, prev[j] + 1),
                         prev[j - 1] + cost);
+                curr[j] = value;
+                if (value < rowMin) rowMin = value;
             }
+            // Row minimums never decrease, so the final distance is at least rowMin
+            if (rowMin > maxDistance) return maxDistance + 1;
             int[] tmp = prev;
             prev = curr;
             curr = tmp;
